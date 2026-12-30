@@ -82,6 +82,7 @@ final class Player {
 
     /// Play `tracks` from `start` on.
     func play(_ tracks: [Track], at start: Int = 0, shuffle: Bool = false) {
+        if tracks.indices.contains(start), Jam.shared.add([tracks[start]], next: true) { return }
         guard !tracks.isEmpty else { return }
         radioTask?.cancel()
         queue = tracks.map { Entry(track: $0) }
@@ -117,6 +118,7 @@ final class Player {
     }
 
     func playNext(_ tracks: [Track]) {
+        if Jam.shared.add(tracks, next: true) { return }
         guard current != nil else { return play(tracks) }
         let entries = tracks.map { Entry(track: $0) }
         queue.insert(contentsOf: entries, at: index + 1)
@@ -125,6 +127,7 @@ final class Player {
     }
 
     func addToQueue(_ tracks: [Track]) {
+        if Jam.shared.add(tracks, next: false) { return }
         guard current != nil else { return play(tracks) }
         let entries = tracks.map { Entry(track: $0) }
         queue += entries
@@ -132,9 +135,32 @@ final class Player {
         changed()
     }
 
+    /// A Jam guest takes the host's queue and place.
+    func mirror(_ tracks: [Track], index i: Int, position at: Double, playing on: Bool) {
+        let same = current?.id == tracks[i].id
+        radioTask?.cancel()
+        // Keep places' identities, so a queue edit doesn't reload the song that's playing.
+        var old = queue
+        queue = tracks.map { t in
+            old.firstIndex { $0.track.id == t.id }.map { old.remove(at: $0) } ?? Entry(track: t)
+        }
+        if same, let item = av.currentItem, let id = items[ObjectIdentifier(item)]?.entry { queue[i].id = id }
+        unshuffled = queue
+        index = i
+        if !same {
+            picked = false
+            load(from: at)
+        } else {
+            if abs(now - at) > 1, !loading { seek(to: at) }
+            changed()
+        }
+        if !on { pause() } else if !playing { resume() }
+    }
+
     // MARK: Queue
 
     func jump(to entry: UUID) {
+        if let i = queue.firstIndex(where: { $0.id == entry }), Jam.shared.intercept("jump", ["index": i]) { return }
         guard let i = queue.firstIndex(where: { $0.id == entry }) else { return }
         index = i
         failuresInRow = 0
@@ -195,7 +221,10 @@ final class Player {
 
     // MARK: Controls
 
-    func toggle() { playing ? pause() : resume() }
+    func toggle() {
+        if Jam.shared.intercept("toggle") { return }
+        playing ? pause() : resume()
+    }
 
     func resume() {
         guard current != nil else { return }
@@ -211,6 +240,7 @@ final class Player {
     }
 
     func pause() {
+        if Jam.shared.isGuest, !Jam.shared.applying { Jam.shared.following = false }
         playing = false
         av.pause()
         store()
@@ -218,6 +248,7 @@ final class Player {
     }
 
     func next() {
+        if Jam.shared.intercept("skip") { return }
         guard let i = following(skipping: true) else {
             seek(to: 0)
             return pause()
@@ -229,6 +260,7 @@ final class Player {
     }
 
     func previous() {
+        if Jam.shared.intercept("prev") { return }
         if position > 4 || index == 0 { return seek(to: 0) }
         index -= 1
         failuresInRow = 0
@@ -237,6 +269,7 @@ final class Player {
     }
 
     func seek(to seconds: Double) {
+        if Jam.shared.intercept("seek", ["pos": Int(max(0, seconds) * 1000)]) { return }
         let to = max(0, duration > 0 ? min(seconds, duration - 0.5) : seconds)
         position = to
         guard av.currentItem != nil else { return }
@@ -329,7 +362,7 @@ final class Player {
         loadArtwork()
         if let id = current?.id { Account.shared.learnLike(id) }
         prepareNext()
-        if autoplay, repeats == .off, index >= queue.count - 2 { extendWithRadio() }
+        if autoplay, !Jam.shared.isGuest, repeats == .off, index >= queue.count - 2 { extendWithRadio() }
     }
 
     private func makeItem(_ entry: Entry) async throws -> AVPlayerItem {

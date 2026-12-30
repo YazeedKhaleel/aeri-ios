@@ -184,6 +184,7 @@ struct SettingsView: View {
     var body: some View {
         Form {
             AccountSection()
+            JamSection()
             Section("Look") {
                 Button { Navigator.shared.open(.themes) } label: {
                     LabeledContent("Theme") { HStack { Text(Themes.shared.current.name); Image(systemName: "chevron.right").font(.footnote) } }
